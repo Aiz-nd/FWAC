@@ -1,0 +1,15 @@
+# exp policy : ssh from admin network, plus public HTTPS
+hook: forward
+default: drop
+rules: 
+  - name: ssh-from-admin
+    source: 10.0.0.1/24
+    to_port: 22
+    protocol: tcp
+    action: accept
+  - name: web-public
+    to_port: 443
+    protocol: tcp
+    action: accept
+
+

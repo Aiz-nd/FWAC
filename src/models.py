@@ -73,7 +73,7 @@ class Policy:
 
   #suiii
   @classmethod 
-  def _from_mappin(cls, data: object) -> Policy:
+  def _from_mapping(cls, data: object) -> Policy:
     doc= _expect_mapping(data, "policy")
     _reject_unknown_keys(doc, {"hook", "default", "rules"}, "policy")
     hook = _expect_enum(Hook, _required(doc, "hook", "policy"), "policy.hook")
