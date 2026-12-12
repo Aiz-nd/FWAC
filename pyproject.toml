@@ -1,0 +1,66 @@
+#turn the tool to a package
+[build-system]
+#hatchling is the tool that does the work 
+requires = ["hatchling"] 
+#which backend does the operation
+build-backend = "hatchling.build"
+#details 
+[project]
+name ="fwac"
+description= "firewall as code, tool that allows you to validate, generate, aplly and test nftables policies from a yaml file"
+readme= "README.ME"
+license= "MIT"
+license-files= ["LICENSE"]
+requires-python= ">=3.11"
+authors= [{name = "fwac contributors "}]
+keywords = ["firewall", "devops", "networks", "cli", "nftables", "iac" ]
+classifiers = [
+  "Devolopement Status :: 2 - Pre-Alpha",
+  "Environement=:: Console" #runs from terminal,
+  "Intented-Audiance :: "System-Administrators",
+  "License :: OSI aproved :: MIT license,
+  "Operation System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  Topic :: System :: Networking :: Firewall,
+]
+
+dynamic = ["version"]
+dependecies =[
+  "PyYaml>=6.0",
+]
+[tool.hatch.version]
+path= /src/__init.py__ 
+[tool.hatch.build.targets.wheel]
+packages = ["src/"]
+
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+  "ruff>=0.6",
+]
+
+[project.scripts]
+#subs 
+fwac= "src.cli:main"
+
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+#ruf rules to check the code
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+#indicate that fwac is in this project not a external package
+[tool.ruff.lint.isort]
+known-first-party = ["fwac"]
