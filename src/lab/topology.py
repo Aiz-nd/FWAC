@@ -34,7 +34,7 @@ class Lab:
     self.prefix= base
     self.client_ns= f"{base}-clt"
     self.server_ns= f"{base}-server"
-    self.fiewall_ns=f"{base}-firewall"
+    self.firewall_ns=f"{base}-firewall"
     self.startup_timeout= startup_timeout
 
     self._client_root=f"fw{token}a0"
@@ -48,16 +48,96 @@ class Lab:
     self.setup()
     return self
 
-def __exit__(self)-> bool:
+  def __exit__(self)-> bool:
 
   def setup(self)-> None:
     """create namespace and links, configure ip and routes """
     _require_linux_root()
     netns= _import_netns()
-    
+
+    try:
+      for name in self.namespaces:
+        netns.create(name)
+      self._create_liks()  
+      self._configure_client()
+    except BaseException
+
+  
+  def _create_liks(self) -> None:
+    IPRoute= _import_iproute()
+    with IPRoute() as ipr:
+      ipr.link(
+        "add",
+        ifname=self._client_root, 
+        kind= "veth",
+        peer={"ifname": self.client_interf,"net_ns_fd": self.client_ns},
+      )
+      ipr.link(
+        "add",
+        ifname=self._server_root,
+        kind="veth",
+        peer={"ifname": self.server_interf, "net_ns_fd": self.server_ns }
+      )
+      ipr.link("set", ifname= self._client_root, net_ns_fd= self.firewall_ns)
+      ipr.link("set", ifname= self._server_root, net_ns_fd= self.firewall_ns)
+
+    def _configure_client ()-> None:
+      IPRoute= _import_iproute()
+      with IPRoute(netns=self.client_ns):
+        index= _wait_for_link(ipr, self.client_interf, self.startup_timeout)
+        ipr.link("set", index=index, state="up")
+        ipr.addr(
+          "add",
+          index=index,
+          address=self.client_ip,
+          prefixlen=self.subnetlen
+        )
+        ipr.route("add", dst="default", gateway=self.client_gateway)
+        _bring_up_loopback(ipr)
+
+    def _configure_server(self) -> None:
+      IPRoute = _import_iproute()
+      with IPRoute(netns=self.server_ns) as ipr:
+        index = _wait_for_link(ipr, self.server_if, self.startup_timeout)
+        ipr.link("set", index=index, state="up")
+        ipr.addr(
+            "add",
+            index=index,
+            address=self.server_ip,
+            prefixlen=self.subnetlen,
+        )
+        ipr.route("add", dst="default", gateway=self.server_gateway)
+        _bring_up_loopback(ipr)
 
 
-
+    def _configure_firewall(self) -> None:
+      IPRoute = _import_iproute()
+      with IPRoute(netns=self.firewall_ns) as ipr:
+        client_index= _rename_and_up(
+          ipr,
+          self.client_root,
+          self.firewall_interf_clt,
+          self.startup_timeout,
+        )
+        server_index= _rename_and_up(
+          ipr,
+          self.server_root,
+          self.firewall_interf_ser,
+          self.startup_timeout,
+        )
+        ipr.addr(
+          "add",
+          index=client_index,
+          address=self.client_gateway,
+          prefixlen=self.subnetlen,
+        )
+        ipr.addr(
+          "add",
+          index=server_index,
+          address=self.server_gateway,
+          prefixlen=self.subnet_prefixlen,
+        )
+        _bring_up_loopback(ipr)
 
 
 #funct
@@ -86,3 +166,24 @@ def _import_iproute() -> Any:
   except ImportError as err:
     raise LabError(f" ERROR: cant import pyroute2, you should install it") from err 
   return IPRoute
+
+def _wait_for_link(ipr: str, ifname:str, timeout: float)-> int:
+  deadline= time.monotonic()+timeout
+  while True:
+    indices= ipr.link_lookup(ifname=ifname)
+    if indices:
+      return indices[0]
+    if time.monotonic() >= deadline:
+      raise LabError(f"The interface {ifname} didn't appear whithin {timeout:.1f}s")
+    time.sleep(0.05)
+
+def _bring_up_loopback(ipr: Any) -> None:
+  for index in ipr.link_lookup(ifname="lo"):
+    ipr.link("set", index=index, state="up")
+
+
+def _rename_and_up(ipr: Any, current: str, new: str,timeout: float)-> int:
+  index= -_wait_for_link(ipr, current, timeout)
+  ipr.link("set", index=index, ifname=new)
+  ipr.link("set", index=index, state="up")
+  return index
