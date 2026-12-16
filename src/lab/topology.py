@@ -11,6 +11,7 @@ import uuid
 from types import ModuleType, TracebackType
 from typing import Any
 import contextlib
+from collections.abc import Sequence
 
 
 class LabError(ValueError):
@@ -48,7 +49,15 @@ class Lab:
     self.setup()
     return self
 
-  def __exit__(self)-> bool:
+  def __exit__(
+    self,
+     exc_type: type[BaseException] | None,
+    exc_value: BaseException | None,
+    traceback: TracebackType | None,
+  )-> bool:
+    self.teardown()
+    return False
+
 
   def setup(self)-> None:
     """create namespace and links, configure ip and routes """
@@ -60,9 +69,30 @@ class Lab:
         netns.create(name)
       self._create_liks()  
       self._configure_client()
-    except BaseException
+      self._configure_firewall()
+      self._configure_server()
+      self._enable_forwarding()
+    except BaseException:
+      self.teardown()
+      raise
 
-  
+  def teardown(self)->None:
+    """cleanup func that remove everything was build in the lab"""
+    if sys.platform!="linux":
+      return
+    try:
+        from pyroute2 import IPRoute, netns
+    except ImportError:
+        return
+    with contextlib.suppress(Exception), IPRoute() as ipr:
+      for ifname in (self._client_root_if, self._server_root_if):
+          with contextlib.suppress(Exception):
+              ipr.link("del", ifname=ifname)
+    for name in reversed(self.namespaces):
+      with contextlib.suppress(Exception):
+        netns.remove(name)
+
+    
   def _create_liks(self) -> None:
     IPRoute= _import_iproute()
     with IPRoute() as ipr:
@@ -81,9 +111,9 @@ class Lab:
       ipr.link("set", ifname= self._client_root, net_ns_fd= self.firewall_ns)
       ipr.link("set", ifname= self._server_root, net_ns_fd= self.firewall_ns)
 
-    def _configure_client ()-> None:
+  def _configure_client (self)-> None:
       IPRoute= _import_iproute()
-      with IPRoute(netns=self.client_ns):
+      with IPRoute(netns=self.client_ns) as ipr:
         index= _wait_for_link(ipr, self.client_interf, self.startup_timeout)
         ipr.link("set", index=index, state="up")
         ipr.addr(
@@ -95,7 +125,7 @@ class Lab:
         ipr.route("add", dst="default", gateway=self.client_gateway)
         _bring_up_loopback(ipr)
 
-    def _configure_server(self) -> None:
+  def _configure_server(self) -> None:
       IPRoute = _import_iproute()
       with IPRoute(netns=self.server_ns) as ipr:
         index = _wait_for_link(ipr, self.server_if, self.startup_timeout)
@@ -110,7 +140,7 @@ class Lab:
         _bring_up_loopback(ipr)
 
 
-    def _configure_firewall(self) -> None:
+  def _configure_firewall(self) -> None:
       IPRoute = _import_iproute()
       with IPRoute(netns=self.firewall_ns) as ipr:
         client_index= _rename_and_up(
@@ -139,6 +169,21 @@ class Lab:
         )
         _bring_up_loopback(ipr)
 
+  def  _enable_forwarding(self)-> None:
+    commands=(
+       ["sysctl", "-q", "-w", "net.ipv4.ip_forward=1"],
+        ["sh", "-c", "echo 1 > /proc/sys/net/ipv4/ip_forward"],
+    )
+    failures:list[str]=[]
+    for argv in commands:
+      result = run_in_namespace(self.firewall_ns, argv, check=False)
+      if result.returncode == 0:
+        return
+      detail = result.stderr.strip() or f"{' '.join(argv)} exited {result.returncode}"
+      failures.append(detail)
+      raise LabError(
+        f"could not enable IPv4 forwarding in {self.firewall_ns}: " + "; ".join(failures)
+      )
 
 #funct
 
@@ -187,3 +232,12 @@ def _rename_and_up(ipr: Any, current: str, new: str,timeout: float)-> int:
   ipr.link("set", index=index, ifname=new)
   ipr.link("set", index=index, state="up")
   return index
+
+def run_in_namespace(namespace: str, argv: Sequence[str], *, check: bool=True, timeout: float | None=None)-> subprocess.CompletedProcess[str]:
+  """run a command inside a ns and capture the output"""
+  return subprocess.run(["ip", "netns", "exec",  namespace, *argv],
+      check=check,
+      capture_output=True,
+      text= True,
+      timeout=timeout
+  )
