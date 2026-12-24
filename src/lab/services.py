@@ -29,11 +29,23 @@ class _EchoHandler(socketserver.BaseRequestHandler):
         return
       self.request.sendall(data)
 
+class _UdpEchoHandler(socketserver.BaseRequestHandler):
+    def handle(self) -> None:
+      data, sock = self.request
+      sock.sendto(data, self.client_address)
+
+
+class _ThreadingUdpEchoServer(socketserver.ThreadingUDPServer):
+  allow_reuse_address = True
+  daemon_threads = True
+
+
 class EchoServer:
-  def __init__(self, host:str="127.0.0.1", port:int=0)->None:
+  def __init__(self, host:str="127.0.0.1", port:int=0, *,udp:bool= False)->None:
     self.host= host
     self._requested_port=port
-    self._server: _ThreadingEchoServer |None= None
+    self._udp= udp,
+    self._server: _ThreadingEchoServer |_ThreadingUdpEchoServer |None= None
     self._thread:threading.Thread | None= None
 
   @property
@@ -45,15 +57,20 @@ class EchoServer:
   def start(self)->EchoServer:
     if self._server is not None:
       return
-    self._server= _ThreadingEchoServer((self.host, self._requested_port), _EchoHandler)
-  #we used thread here bc of 'serve_forever', so we can run a thread in bg while the program run with no prblm
-    self._thread= threading.Thread(
-      target=self._server.serve_forever,
-      name= "fwac-echoser",
-      daemon=True,
-    )
-    self._thread.start()
-    return self
+    if self._udp:
+      self._server = _ThreadingUdpEchoServer(
+        (self.host, self._requested_port), _UdpEchoHandler
+      )
+    else:  
+      self._server= _ThreadingEchoServer((self.host, self._requested_port), _EchoHandler)
+    #we used thread here bc of 'serve_forever', so we can run a thread in bg while the program run with no prblm
+      self._thread= threading.Thread(
+        target=self._server.serve_forever,
+        name= "fwac-echoser",
+        daemon=True,
+      )
+      self._thread.start()
+      return self
 
   def stop(self)->None:
     if self._server is None:
@@ -65,7 +82,7 @@ class EchoServer:
     self._server=None
     self._thread=None
 
-  def __enter__(self):
+  def __enter__(self)-> EchoServer:
     return self.start()
         
   def __exit__(self, exc_type: type[BaseException] | None, exc_value:BaseException |None, tb:TracebackType|None)-> bool:
@@ -127,26 +144,55 @@ def start_echo_server(
     python: str | None = None,
 ) -> NamespaceEchoServer:
     """Start an echo server inside *namespace* and wait until it is ready."""
+    return _start_echo_process(
+      namespace, host=host, port=port, timeout=timeout, python=python, udp=False
+    )
+
+def start_udp_echo_server(
+    namespace: str,
+    *,
+    host: str = DEFAULT_HOST,
+    port: int = DEFAULT_PORT,
+    timeout: float = 10.0,
+    python: str | None = None,
+) -> NamespaceEchoServer:
+    """Start a UDP echo server inside *namespace* and wait until it is ready."""
+    return _start_echo_process(
+      namespace, host=host, port=port, timeout=timeout, python=python, udp=True
+    )
+
+
+def _start_echo_process(
+    namespace: str,
+    *,
+    host: str,
+    port: int,
+    timeout: float,
+    python: str | None,
+    udp: bool,
+) -> NamespaceEchoServer:
     interpreter = python or sys.executable
     argv = [
-        "ip",
-        "netns",
-        "exec",
-        namespace,
-        interpreter,
-        "-m",
-        "fwac.lab.services",
-        "--host",
-        host,
-        "--port",
-        str(port),
+      "ip",
+      "netns",
+      "exec",
+      namespace,
+      interpreter,
+      "-m",
+      "fwac.lab.services",
+      "--host",
+      host,
+      "--port",
+      str(port),
     ]
+    if udp:
+      argv.append("--udp")
     process = subprocess.Popen(
-        argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
+      argv,
+      stdout=subprocess.PIPE,
+      stderr=subprocess.STDOUT,
+      text=True,
+      bufsize=1,
     )
     output: deque[str] = deque(maxlen=100)
     ready = threading.Event()
@@ -176,12 +222,21 @@ def start_echo_server(
 
     return server
 
-def _start_failure(namespace: str, port: int, output: deque[str], reason: str) -> str:
+def _start_failure(
+    namespace: str,
+    port: int,
+    output: deque[str],
+    reason: str,
+    *,
+    udp: bool = False,
+) -> str:
     details = "\n".join(output) or "<no output>"
+    label = "UDP echo server" if udp else "TCP echo server"
     return (
-        f"echo server on port {port} in namespace {namespace!r} {reason} "
+        f"{label} on port {port} in namespace {namespace!r} {reason} "
         f"before becoming ready:\n{details}"
     )
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
@@ -199,9 +254,14 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_PORT,
         help="port to bind, 0 picks a free port (default: %(default)s)",
     )
+    parser.add_argument(
+        "--udp",
+        action="store_true",
+        help="serve UDP instead of TCP",
+    )
     args = parser.parse_args(argv)
 
-    with EchoServer(args.host, args.port) as server:
+    with EchoServer(args.host, args.port, udp=args.udp) as server:
         print(f"{READY} host={args.host} port={server.port}", flush=True)
         with contextlib.suppress(KeyboardInterrupt):
             threading.Event().wait()
